@@ -1,0 +1,113 @@
+trigger:
+- main
+
+variables:
+  tfDir: 'infra/network'
+  location: 'uksouth'
+
+  # Backend constants (not secrets)
+  tf_backend_rg: 'rg-tfstate-lab'
+  tf_backend_sa: 'tfstatelab93450'
+  tf_backend_cn: 'tfstate'
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+stages:
+# -------- STAGING --------
+- stage: Deploy_Staging
+  displayName: "Deploy Staging"
+  jobs:
+  - deployment: Deploy_Stg
+    environment: 'staging'
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - task: AzureCLI@2
+            displayName: Azure Login
+            inputs:
+              azureSubscription: 'svc-conn-to-azure'   # your service connection
+              scriptType: pscore
+              scriptLocation: inlineScript
+              inlineScript: az account show
+
+          - pwsh: |
+              $ErrorActionPreference = "Stop"
+              $env:TF_IN_AUTOMATION = "true"
+
+              # Install Terraform
+              curl -fsSL https://releases.hashicorp.com/terraform/1.8.5/terraform_1.8.5_linux_amd64.zip -o tf.zip
+              unzip -o tf.zip
+              sudo mv terraform /usr/local/bin/terraform
+
+              Push-Location "$(Build.SourcesDirectory)/$(tfDir)"
+
+              # Init backend with STAGING key (AAD auth)
+              terraform init -input=false `
+                -backend-config="resource_group_name=$(tf_backend_rg)" `
+                -backend-config="storage_account_name=$(tf_backend_sa)" `
+                -backend-config="container_name=$(tf_backend_cn)" `
+                -backend-config="key=network/staging.tfstate" `
+                -backend-config="use_azuread_auth=true"
+
+              # Plan/apply your module (example vars)
+              terraform plan -out=tfplan -input=false `
+                -var "environment=staging" `
+                -var "location=$(location)" `
+                -var "rg_name=rg-manniontech-stg" `
+                -var "vnet_name=vnet-manniontech-stg" `
+                -var "vnet_cidr=10.10.0.0/16"
+
+              terraform apply -auto-approve tfplan
+              Pop-Location
+            displayName: "Terraform: Staging"
+
+# -------- PROD --------
+- stage: Deploy_Prod
+  displayName: "Deploy Production"
+  dependsOn: Deploy_Staging
+  condition: succeeded('Deploy_Staging')
+  jobs:
+  - deployment: Deploy_Prod
+    environment: 'production'
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - task: AzureCLI@2
+            displayName: Azure Login
+            inputs:
+              azureSubscription: 'svc-conn-to-azure'
+              scriptType: pscore
+              scriptLocation: inlineScript
+              inlineScript: az account show
+
+          - pwsh: |
+              $ErrorActionPreference = "Stop"
+              $env:TF_IN_AUTOMATION = "true"
+
+              curl -fsSL https://releases.hashicorp.com/terraform/1.8.5/terraform_1.8.5_linux_amd64.zip -o tf.zip
+              unzip -o tf.zip
+              sudo mv terraform /usr/local/bin/terraform
+
+              Push-Location "$(Build.SourcesDirectory)/$(tfDir)"
+
+              # Init backend with PROD key (AAD auth)
+              terraform init -input=false `
+                -backend-config="resource_group_name=$(tf_backend_rg)" `
+                -backend-config="storage_account_name=$(tf_backend_sa)" `
+                -backend-config="container_name=$(tf_backend_cn)" `
+                -backend-config="key=network/prod.tfstate" `
+                -backend-config="use_azuread_auth=true"
+
+              terraform plan -out=tfplan -input=false `
+                -var "environment=production" `
+                -var "location=$(location)" `
+                -var "rg_name=rg-manniontech-prd" `
+                -var "vnet_name=vnet-manniontech-prd" `
+                -var "vnet_cidr=10.20.0.0/16"
+
+              terraform apply -auto-approve tfplan
+              Pop-Location
+            displayName: "Terraform: Production"
